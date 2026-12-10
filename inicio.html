@@ -285,16 +285,36 @@
     const CLAVE_USUARIOS = "edu-usuarios";
     const CLAVE_SESION = "edu-sesion";
 
-    function cargarUsuarios() {
+    async function hashClave(texto) {
+      const datos = new TextEncoder().encode(texto);
+      const buffer = await crypto.subtle.digest("SHA-256", datos);
+      return Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function cargarUsuarios() {
+      let usuarios = null;
       try {
         const guardado = JSON.parse(localStorage.getItem(CLAVE_USUARIOS));
-        if (Array.isArray(guardado) && guardado.length) return guardado;
+        if (Array.isArray(guardado) && guardado.length) usuarios = guardado;
       } catch {
         // Si no hay usuarios guardados o están corruptos, se recrea el admin inicial.
       }
-      const iniciales = [{ usuario: "admin", clave: "Imanes.26-27", rol: "admin" }];
-      localStorage.setItem(CLAVE_USUARIOS, JSON.stringify(iniciales));
-      return iniciales;
+      if (!usuarios) {
+        // Hash de "Imanes.26-27"; la contraseña en texto plano no se guarda en el código.
+        usuarios = [{ usuario: "admin", claveHash: "db0e1376d4499017f65d13ff8e0ead4a966bcf8b53aa5a27885f6d25885aee5e", rol: "admin" }];
+        localStorage.setItem(CLAVE_USUARIOS, JSON.stringify(usuarios));
+        return usuarios;
+      }
+      let migrado = false;
+      for (const u of usuarios) {
+        if (!u.claveHash && u.clave) {
+          u.claveHash = await hashClave(u.clave);
+          delete u.clave;
+          migrado = true;
+        }
+      }
+      if (migrado) guardarUsuarios(usuarios);
+      return usuarios;
     }
 
     function guardarUsuarios(lista) {
@@ -321,11 +341,12 @@
       if (sesion) nombreSesion.textContent = sesion.usuario;
     }
 
-    document.querySelector("#boton-login").addEventListener("click", () => {
+    document.querySelector("#boton-login").addEventListener("click", async () => {
       const usuario = document.querySelector("#usuario-login").value.trim();
       const clave = document.querySelector("#clave-login").value;
-      const usuarios = cargarUsuarios();
-      const encontrado = usuarios.find((u) => u.usuario === usuario && u.clave === clave);
+      const usuarios = await cargarUsuarios();
+      const claveHash = await hashClave(clave);
+      const encontrado = usuarios.find((u) => u.usuario === usuario && u.claveHash === claveHash);
       if (!encontrado) {
         errorLogin.textContent = "Usuario o contraseña incorrectos.";
         return;
@@ -351,18 +372,18 @@
       });
     });
 
-    cargarUsuarios();
-    pintarSesion();
+    cargarUsuarios().then(() => pintarSesion());
 
     // Permite iniciar sesión automáticamente cuando se llega desde el
     // servidor de prueba (secreto.html), sin exponer la contraseña en la URL.
-    window.addEventListener("message", (event) => {
+    window.addEventListener("message", async (event) => {
       if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(event.origin) && event.origin !== "https://marconevi-lab.github.io") return;
       const data = event.data;
       if (!data || data.tipo !== "edu-login") return;
 
-      const usuarios = cargarUsuarios();
-      const encontrado = usuarios.find((u) => u.usuario === data.usuario && u.clave === data.clave);
+      const usuarios = await cargarUsuarios();
+      const claveHash = await hashClave(data.clave);
+      const encontrado = usuarios.find((u) => u.usuario === data.usuario && u.claveHash === claveHash);
       if (encontrado) {
         localStorage.setItem(CLAVE_SESION, JSON.stringify({ usuario: encontrado.usuario, rol: encontrado.rol }));
         pintarSesion();
@@ -374,15 +395,15 @@
 
     // Permite crear una cuenta nueva desde el servidor de prueba (secreto.html)
     // e iniciar sesión con ella automáticamente.
-    window.addEventListener("message", (event) => {
+    window.addEventListener("message", async (event) => {
       if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(event.origin) && event.origin !== "https://marconevi-lab.github.io") return;
       const data = event.data;
       if (!data || data.tipo !== "edu-registro") return;
 
-      const usuarios = cargarUsuarios();
+      const usuarios = await cargarUsuarios();
       const yaExiste = usuarios.some((u) => u.usuario === data.usuario);
       if (!yaExiste) {
-        usuarios.push({ usuario: data.usuario, clave: data.clave, rol: "profesor" });
+        usuarios.push({ usuario: data.usuario, claveHash: await hashClave(data.clave), rol: "profesor" });
         guardarUsuarios(usuarios);
         localStorage.setItem(CLAVE_SESION, JSON.stringify({ usuario: data.usuario, rol: "profesor" }));
         pintarSesion();

@@ -313,16 +313,36 @@
     const CLAVE_USUARIOS = "edu-usuarios";
     const CLAVE_SESION = "edu-sesion";
 
-    function cargarUsuarios() {
+    async function hashClave(texto) {
+      const datos = new TextEncoder().encode(texto);
+      const buffer = await crypto.subtle.digest("SHA-256", datos);
+      return Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function cargarUsuarios() {
+      let usuarios = null;
       try {
         const guardado = JSON.parse(localStorage.getItem(CLAVE_USUARIOS));
-        if (Array.isArray(guardado) && guardado.length) return guardado;
+        if (Array.isArray(guardado) && guardado.length) usuarios = guardado;
       } catch {
         // Si no hay usuarios guardados o están corruptos, se recrea el admin inicial.
       }
-      const iniciales = [{ usuario: "admin", clave: "Imanes.26-27", rol: "admin" }];
-      localStorage.setItem(CLAVE_USUARIOS, JSON.stringify(iniciales));
-      return iniciales;
+      if (!usuarios) {
+        // Hash de "Imanes.26-27"; la contraseña en texto plano no se guarda en el código.
+        usuarios = [{ usuario: "admin", claveHash: "db0e1376d4499017f65d13ff8e0ead4a966bcf8b53aa5a27885f6d25885aee5e", rol: "admin" }];
+        localStorage.setItem(CLAVE_USUARIOS, JSON.stringify(usuarios));
+        return usuarios;
+      }
+      let migrado = false;
+      for (const u of usuarios) {
+        if (!u.claveHash && u.clave) {
+          u.claveHash = await hashClave(u.clave);
+          delete u.clave;
+          migrado = true;
+        }
+      }
+      if (migrado) guardarUsuarios(usuarios);
+      return usuarios;
     }
 
     function guardarUsuarios(lista) {
@@ -346,8 +366,8 @@
     const errorCrear = document.querySelector("#error-crear");
     const listaUsuarios = document.querySelector("#lista-usuarios");
 
-    function pintarListaUsuarios() {
-      const usuarios = cargarUsuarios();
+    async function pintarListaUsuarios() {
+      const usuarios = await cargarUsuarios();
       listaUsuarios.replaceChildren();
       usuarios.forEach((u) => {
         const fila = document.createElement("li");
@@ -364,13 +384,13 @@
         const botonActualizar = document.createElement("button");
         botonActualizar.type = "button";
         botonActualizar.textContent = "Actualizar clave";
-        botonActualizar.addEventListener("click", () => {
+        botonActualizar.addEventListener("click", async () => {
           const nuevaClave = campoClave.value;
           if (!nuevaClave) return;
-          const lista = cargarUsuarios();
+          const lista = await cargarUsuarios();
           const objetivo = lista.find((x) => x.usuario === u.usuario);
           if (objetivo) {
-            objetivo.clave = nuevaClave;
+            objetivo.claveHash = await hashClave(nuevaClave);
             guardarUsuarios(lista);
             campoClave.value = "";
             campoClave.placeholder = "¡Actualizada!";
@@ -385,9 +405,9 @@
           botonEliminar.type = "button";
           botonEliminar.className = "peligro";
           botonEliminar.textContent = "Eliminar";
-          botonEliminar.addEventListener("click", () => {
+          botonEliminar.addEventListener("click", async () => {
             if (!confirm(`¿Seguro que quieres eliminar al usuario "${u.usuario}"?`)) return;
-            const lista = cargarUsuarios().filter((x) => x.usuario !== u.usuario);
+            const lista = (await cargarUsuarios()).filter((x) => x.usuario !== u.usuario);
             guardarUsuarios(lista);
             pintarListaUsuarios();
           });
@@ -410,11 +430,12 @@
       if (esAdmin) pintarListaUsuarios();
     }
 
-    document.querySelector("#boton-login").addEventListener("click", () => {
+    document.querySelector("#boton-login").addEventListener("click", async () => {
       const usuario = document.querySelector("#usuario-login").value.trim();
       const clave = document.querySelector("#clave-login").value;
-      const usuarios = cargarUsuarios();
-      const encontrado = usuarios.find((u) => u.usuario === usuario && u.clave === clave);
+      const usuarios = await cargarUsuarios();
+      const claveHash = await hashClave(clave);
+      const encontrado = usuarios.find((u) => u.usuario === usuario && u.claveHash === claveHash);
       if (!encontrado) {
         errorLogin.textContent = "Usuario o contraseña incorrectos.";
         return;
@@ -429,7 +450,7 @@
       pintarSesion();
     });
 
-    document.querySelector("#boton-crear-usuario").addEventListener("click", () => {
+    document.querySelector("#boton-crear-usuario").addEventListener("click", async () => {
       const sesion = obtenerSesion();
       if (!sesion || sesion.rol !== "admin") return;
       const usuario = document.querySelector("#usuario-nuevo").value.trim();
@@ -438,12 +459,12 @@
         errorCrear.textContent = "Rellena usuario y contraseña.";
         return;
       }
-      const usuarios = cargarUsuarios();
+      const usuarios = await cargarUsuarios();
       if (usuarios.some((u) => u.usuario === usuario)) {
         errorCrear.textContent = "Ese usuario ya existe.";
         return;
       }
-      usuarios.push({ usuario, clave, rol: "profesor" });
+      usuarios.push({ usuario, claveHash: await hashClave(clave), rol: "profesor" });
       guardarUsuarios(usuarios);
       errorCrear.textContent = "";
       document.querySelector("#usuario-nuevo").value = "";
